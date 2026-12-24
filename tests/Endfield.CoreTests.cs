@@ -224,6 +224,10 @@ namespace EndfieldSteamBridge
                 }
                 foreach (var windowName in new[] { "Launcher", "Games", "QtWebEngineProcess", "Endfield", "Arknights" })
                     Check(BridgeRuntime.QuietStart.Eligible(@"C:\HG\" + windowName + ".exe", @"C:\HG\Launcher.exe", @"C:\HG\Game\Endfield.exe") == (windowName == "Launcher" || windowName == "Games"), "quiet window filter " + windowName);
+                Check(InstallService.IsProcessFromInstall(@"C:\HG\Launcher.exe", @"C:\HG\Launcher.exe", @"C:\HG\Game\Endfield.exe"), "owned launcher process is Endfield-related");
+                Check(InstallService.IsProcessFromInstall(@"C:\HG\Game\Endfield.exe", @"C:\HG\Launcher.exe", @"C:\HG\Game\Endfield.exe"), "owned game process is Endfield-related");
+                Check(!InstallService.IsProcessFromInstall(@"E:\steam\steamapps\common\wallpaper_engine\launcher.exe", @"C:\HG\Launcher.exe", @"C:\HG\Game\Endfield.exe"), "unrelated wallpaper-engine launcher.exe is ignored");
+                Check(!InstallService.IsProcessFromInstall(@"C:\HG2\Launcher.exe", @"C:\HG\Launcher.exe", @"C:\HG\Game\Endfield.exe"), "same-prefix different-directory process is ignored");
                 Check(BridgeRuntime.AcceptSteamLaunch("4732690", null, false), "accept normal Steam app identity");
                 Check(BridgeRuntime.AcceptSteamLaunch(null, "4732690", false), "accept SteamGameId when SteamAppId is missing");
                 Check(BridgeRuntime.AcceptSteamLaunch("0", "4732690", false), "accept SteamGameId when SteamAppId is zero");

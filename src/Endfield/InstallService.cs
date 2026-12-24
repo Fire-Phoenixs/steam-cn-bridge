@@ -345,7 +345,7 @@ namespace EndfieldSteamBridge
                 throw new OperationCanceledException();
             }
             bool legacy = IsLegacy(manifest);
-            EnsureGameClosed();
+            EnsureGameClosed(scan.Launcher, scan.Game);
             using (var restart = SteamSession.Capture(scan.SteamRoot))
             {
             progress("正在正常退出 Steam…"); StopSteam(scan.SteamRoot);
@@ -496,13 +496,54 @@ namespace EndfieldSteamBridge
             try { string name = System.Reflection.AssemblyName.GetAssemblyName(exe).Name; return name == "EndfieldCNV3" || name == "EndfieldCNV2" || name == "EndfieldCN"; }
             catch (BadImageFormatException) { return false; }
         }
-        private static void EnsureGameClosed()
+        internal static bool IsProcessFromInstall(string executable, string launcher, string game)
+        {
+            if (String.IsNullOrEmpty(executable) || String.IsNullOrEmpty(launcher)) return false;
+            try
+            {
+                string full = Path.GetFullPath(executable);
+                foreach (string anchor in new[] { launcher, game })
+                {
+                    if (String.IsNullOrEmpty(anchor)) continue;
+                    string dir = Path.GetDirectoryName(Path.GetFullPath(anchor));
+                    if (String.IsNullOrEmpty(dir)) continue;
+                    dir = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (full.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+        private static string ExecutablePath(Process process)
+        {
+            try { return process.MainModule.FileName; }
+            catch (System.ComponentModel.Win32Exception) { return null; }
+            catch (InvalidOperationException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+        private static void EnsureGameClosed(string launcher = null, string game = null)
         {
             // Steam's registry Running flags can remain set after a game exits.
-            // Check actual Endfield/launcher processes here; StopSteam must still
-            // complete normally before any Steam installation files are changed.
-            foreach (string name in new[] { "Endfield", "Games", "Launcher" }) foreach (var p in Process.GetProcessesByName(name)) using (p)
-                throw App.WithHint(new InvalidOperationException("请先退出游戏，并在托盘退出鹰角启动器。"));
+            // Match executable paths inside this installation only: unrelated apps
+            // such as Wallpaper Engine also ship a generic launcher.exe process.
+            if (String.IsNullOrEmpty(launcher) && File.Exists(App.ConfigPath))
+            {
+                try
+                {
+                    var config = App.Load<RuntimeConfig>(App.ConfigPath);
+                    launcher = config.Launcher; game = config.Game;
+                }
+                catch (Exception) { }
+            }
+            if (String.IsNullOrEmpty(launcher)) return;
+            foreach (string name in new[] { "Endfield", "Arknights", "Games", "Launcher", "QtWebEngineProcess" })
+                foreach (var p in Process.GetProcessesByName(name))
+                    using (p)
+                    {
+                        if (IsProcessFromInstall(ExecutablePath(p), launcher, game))
+                            throw App.WithHint(new InvalidOperationException("请先退出游戏，并在托盘退出鹰角启动器。"));
+                    }
         }
         private static bool SteamRunning()
         {

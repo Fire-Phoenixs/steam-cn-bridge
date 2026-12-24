@@ -44,7 +44,7 @@
 
 也就是说：**国区钱包的 Steam 账号无法把这两款加入库**；香港区账号可同时入库终末地与 4706890，美国区账号可同时入库终末地与 4508340。请按 Steam 的真实区服规则使用有资格的账号，不要用代理伪装地区。只入库、不用下载国际服。若商店搜索有结果但页面不可用，以 `appdetails` 的 `success` 与客户端实际入库结果为准。
 
-可用下面的只读诊断确认当前账号：`Account.Known` 应为 true、`Account.Owned`（异环看 `OwnedAppIds` 非空）应为 true。本项目实测机器上的账号 `FirePhoenix` 目前在两个条目上均为 `Owned=False`，且 Steam 内嵌商店页无法连接；实机启动尚未执行。
+可用下面的只读诊断确认当前账号：`Account.Known` 应为 true、`Account.Owned`（异环看 `OwnedAppIds` 非空）应为 true。本项目实测机器上的账号 `FirePhoenix` 在 2026-12-24 晚已切换到香港区并免费入库两款，重新诊断结果两款均为 `Owned=true`；实机启动与计时验证见下方“当前验证状态”。
 
 ## 使用
 
@@ -99,8 +99,32 @@ pwsh -NoProfile -File .\package.ps1  # dist\SteamCnBridge-<version>-win-x64.zip 
 
 ## 当前验证状态
 
-- 2026-12-24：统一构建通过；打包校验通过；终末地 207 项、异环 88 项、启动按钮 34 项测试全部通过。
-- 统一 EXE 的只读探测已在本机识别 Steam 账号 `FirePhoenix`、终末地/异环国服客户端与匹配的启动器；当前账号尚未拥有两个免费 Steam 条目（`Owned=False`）。Steam 内嵌商店页打开终末地时显示“无法连接到服务器”；商店 API 显示国区不可见，因此**实机载入、Steam 计时、叠加层与截图测试尚未执行**，需要先在可入库的区服账号上完成入库。
+### 2026-12-24 实机验证（通过）
+
+环境：Windows 11 x64，Steam 安装在 `E:\steam`，账号 `FirePhoenix` 已切换至香港区并免费入库两个条目；两款国服客户端与官方启动器已事先安装并保持可登录状态。
+
+| 项目 | 异环（Neverness to Everness） | 终末地（Arknights: Endfield） |
+|---|---|---|
+| Steam AppID | 4706890 | 4732690 |
+| `--diagnose` | `Owned=true`，识别到 `NTELauncher.exe` 与 `HTGame.exe` | `Owned=true`，识别到 `Launcher.exe` 与 `Endfield.exe` |
+| 启用 | `--profile neverness --enable` → `success:true`；生成 `appmanifest_4706890.acf`、`NTE Steam CN Bridge` 目录与两项任务 | 修复误判后 `--profile endfield --enable` → `success:true`；生成 `appmanifest_4732690.acf`、`Endfield Steam CN Bridge` 目录与两项任务 |
+| 从 Steam 启动 | Steam 日志 `Game process added : AppID 4706890 … NTETW\NTETWLauncher.exe`；正式启动器为 `NTELauncher.exe` → `NTEGame.exe`，点击开始后出现 `HTGame.exe` | Steam 日志 `Game process added : AppID 4732690 … Endfield Steam CN Bridge\Endfield.exe`；桥接自动拉起鹰角启动器并点击开始，出现 `Games.exe` 与真正的 `Endfield.exe` |
+| 游戏内验证 | 点击保存账号的“登录”后进入大世界（UID、角色 HUD、商铺管理界面均正常） | 着色器编译完成后标题画面可继续，进入可操作的基地探索界面（HUD、地图、任务、延迟 23 ms 正常） |
+| 叠加层 | Steam 为真实游戏进程 44920 启动 `gameoverlayui64.exe`（PID 34728） | Steam 为真实游戏进程 46792 启动 `gameoverlayui64.exe`（PID 12916） |
+| Steam 计时 | 正常退出后桥接 `status.state=finished`；退出时写入 `Playtime2wks=5`，撤回并重启 Steam 后 `Playtime=5`（分钟） | 正常退出后桥接 `status.state=finished`；Steam `localconfig.vdf` 写入 `Playtime=6`、`Playtime2wks=6`（分钟） |
+| 撤回 | `--restore` → `success:true`，manifest、桥接目录和计划任务均已清理，计时记录保留 | 同左 |
+
+实机测试同时发现并修复了一个误判：终末地适配器原先按通用进程名 `Endfield/Games/Launcher` 判断游戏是否在运行，而测试机常驻的 Wallpaper Engine 也有 `launcher.exe`，导致启用时报“请先退出游戏，并在托盘退出鹰角启动器”。修复改为仅把位于鹰角启动器目录/游戏目录内的进程视为本游戏相关进程，并加入 4 项路径过滤回归断言（相关进程识别 + Wallpaper Engine 忽略 + 同前缀目录忽略）。修复后构建、测试与启用均通过。
+
+启动注意：在本机 Steam 库首次用 `steam://rungameid/4732690` 时，Steam 自身停在 `ShowEula` 等待用户响应且未显示可操作对话框；改从 Steam 库游戏页点击绿色“开始游戏”按钮后正常进入 `CreatingProcess` 并启动成功。遇到首次启动协议提示时按 Steam 界面正常确认即可。
+
+尚未做视觉取证的项：`Shift+Tab` 叠加层画面截图、F12 截图与好友状态展示。Steam 日志与进程已确认叠加层组件为两款游戏的真实进程启动；异环测试过程中现场用户反馈看到过叠加层出现。
+
+已知限制：测试机同时运行 Wallpaper Engine（Steam AppID 431960）时，`HKCU\Software\Valve\Steam\RunningAppID` 为 431960，终末地自动更新 watch 的 `Busy()` 会把它当作其它 Steam 游戏而暂缓自动同步；手动“同步游戏更新”不依赖该判断，但尚未在本机实机验证同步流程。
+
+### 离线与构建状态
+
+- 2026-12-24：统一构建通过；打包校验通过；终末地 **211** 项（含新增 4 项进程路径过滤回归）、异环 **88** 项、启动按钮 **34** 项测试全部通过。
 
 ## 许可与致谢
 
