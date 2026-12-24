@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'test.ps1')
-$infoSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'src\Bridge\AssemblyInfo.cs') -Raw
-if ($infoSource -notmatch 'AssemblyFileVersion\("([0-9.]+)"\)') { throw 'Version missing.' }
+$infoSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'src\Bridge\Program.cs') -Raw
+if ($infoSource -notmatch 'const string Version = "([0-9.]+)"') { throw 'Version missing.' }
 $version = $Matches[1]
 $dist = Join-Path $PSScriptRoot 'dist'
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('SteamCnBridge-package-' + [Guid]::NewGuid().ToString('N'))
