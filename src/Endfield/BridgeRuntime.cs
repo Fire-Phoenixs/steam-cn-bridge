@@ -263,21 +263,17 @@ internal static partial class BridgeRuntime
             Log("bridge", "启动 " + GameId + " / " + Channel.Name + "；SteamAppId=" + Environment.GetEnvironmentVariable("SteamAppId"));
             if (GameRunning()) throw App.WithHint(new InvalidOperationException("游戏已在运行，请退出后再从 Steam 启动。"));
             {
-                var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-                listener.Start(); Port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
                 if (LauncherRunning()) throw App.WithHint(new InvalidOperationException("请在右下角托盘退出鹰角启动器，再从 Steam 启动。"));
                 if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                     throw App.WithHint(new InvalidOperationException("请以管理员身份运行本工具，重新载入游戏。"));
                 using (var self = Process.GetCurrentProcess())
-                    request = owner ?? new Request { GameId = GameId, Pid = self.Id, StartTicks = self.StartTime.ToUniversalTime().Ticks, Id = Guid.NewGuid().ToString("N"), DebugPort = Port };
-                request.DebugPort = Port;
+                    request = owner ?? new Request { GameId = GameId, Pid = self.Id, StartTicks = self.StartTime.ToUniversalTime().Ticks, Id = Guid.NewGuid().ToString("N") };
                 WriteJson(RequestPath, request);
                 var info = new ProcessStartInfo
                 {
                     FileName = Launcher, Arguments = "--game=" + GameId,
                     WorkingDirectory = Path.GetDirectoryName(Launcher), UseShellExecute = false
                 };
-                info.EnvironmentVariables["QTWEBENGINE_REMOTE_DEBUGGING"] = "127.0.0.1:" + Port;
                 // Restore only the app identifiers after verifying this Steam launch.
                 info.EnvironmentVariables["SteamAppId"] = App.AppId.ToString();
                 info.EnvironmentVariables["SteamGameId"] = App.AppId.ToString();
@@ -300,9 +296,9 @@ internal static partial class BridgeRuntime
                 else
                 {
                     var watcher = new Thread(delegate() { WatchBridge(request); }); watcher.IsBackground = true; watcher.Start();
-                    var assistant = new Thread(delegate() { AssistStart(request); }); assistant.IsBackground = true; assistant.Start();
                 }
-                Log("bridge", "等待自动启动国服。");
+                Log("bridge", "等待用户在鹰角启动器中开始游戏。");
+                Status(request, "waiting", "请在鹰角启动器中手动点击“开始游戏”。");
                 // Game updates can take any length of time. Wait while this
                 // session's launcher is open; closing it ends the Steam session.
                 var launcherGone = DateTime.MaxValue;
@@ -314,6 +310,7 @@ internal static partial class BridgeRuntime
                     Thread.Sleep(500);
                 }
             }
+            Status(request, "started", "已检测到国服。");
             Log("bridge", "检测到国服游戏，跟踪游玩时长。");
             gameObserved = true;
             // The out-of-tree watcher owns launcher cleanup and overlay checks.
@@ -341,7 +338,7 @@ internal static partial class BridgeRuntime
     private static int Assist()
     {
         Request request;
-        try { request = Json.Deserialize<Request>(File.ReadAllText(RequestPath)); Port = request.DebugPort; SelectTarget(request.GameId ?? "endfield"); }
+        try { request = Json.Deserialize<Request>(File.ReadAllText(RequestPath)); SelectTarget(request.GameId ?? "endfield"); }
         catch (Exception error) { Log("watch", "无法读取本轮启动记录：" + error.Message); return 1; }
         if (request.Delegated) return DelegatedAssist(request);
         if (!BridgeAlive(request))
@@ -351,92 +348,10 @@ internal static partial class BridgeRuntime
             CleanupStoppedSession(request);
             return 0;
         }
-        var watcher = new Thread(delegate() { WatchBridge(request); });
-        watcher.IsBackground = true;
-        watcher.Start();
-        int result = AssistStart(request);
         // Stay outside Steam's process tree for the entire session. Steam Stop
         // forcibly terminates the bridge and cannot execute its finally block.
-        watcher.Join();
-        return result;
-    }
-
-    private static int AssistStart(Request request)
-    {
-        try
-        {
-            if (!BridgeAlive(request)) return 0;
-            Status(request, "preparing", "准备" + Channel.Name + "启动器。");
-            if (GameRunning()) { Status(request, "started", "国服已经运行。"); return 0; }
-
-            // These variables apply only to this launcher and its child processes.
-            // No user/system environment settings or launcher files are changed.
-            string endpoint;
-            Status(request, "waiting", "等待国服开始游戏按钮。");
-            var deadline = DateTime.UtcNow.AddMinutes(15);
-            var nextClick = DateTime.MinValue;
-            string lastState = "等待游戏页面";
-            while (DateTime.UtcNow < deadline && BridgeAlive(request))
-            {
-                if (GameRunning()) { Status(request, "started", "已检测到国服。"); return 0; }
-                endpoint = FindGamePage(Port, Launcher, Channel, GameId);
-                if (endpoint == null) { Thread.Sleep(500); continue; }
-                try
-                {
-                    using (var cdp = new Cdp(endpoint))
-                    {
-                        while (DateTime.UtcNow < deadline && BridgeAlive(request))
-                        {
-                            if (GameRunning()) { Status(request, "started", "已检测到国服。"); return 0; }
-                            // Recheck the current page after navigation; only the
-                            // selected game's ready, uncovered button is clicked.
-#if DUAL_GAME
-                            string state = cdp.Evaluate(Channel.StartScript(DateTime.UtcNow >= nextClick, GameId));
-#else
-                            string state = cdp.Evaluate(Channel.StartScript(DateTime.UtcNow >= nextClick));
-#endif
-                            if (state != lastState) { Log("assist", "按钮状态：" + state); lastState = state; }
-                            request.Quiet.Observe(state);
-                            if (state == "wrong-page") break;
-                            if (state.StartsWith("update:"))
-                            {
-                                // The user updates in the open launcher and starts the
-                                // game there; Steam keeps this session until then.
-                                Status(request, "updating", Channel.Name + "需要更新，已停止自动开始；请在启动器中完成更新后点击开始游戏。");
-                                return 0;
-                            }
-                            if (state == "clicked")
-                            {
-                                Status(request, "clicked", "已自动触发" + Channel.Name + "开始游戏按钮。");
-                                // Allow time for the launcher to change state. If
-                                // it returns to ready without a game, retry later.
-                                nextClick = DateTime.UtcNow.AddSeconds(15);
-                            }
-                            Thread.Sleep(700);
-                        }
-                    }
-                }
-                catch (Exception error)
-                {
-                    if (!(error is IOException) && !(error is WebSocketException) && !(error is OperationCanceledException)) throw;
-                    string state = "页面重连：" + error.Message;
-                    if (state != lastState) { Log("assist", state); lastState = state; }
-                }
-                Thread.Sleep(500);
-            }
-            if (!BridgeAlive(request)) return 0;
-            throw new TimeoutException("自动开始等待超时，最后状态：" + lastState + "。\n请处理启动器中的更新或弹窗，再手动点击开始游戏；Steam 仍会正常计时。");
-        }
-        catch (Exception error)
-        {
-            Log("assist", "自动开始未完成：" + error.Message);
-            if (request != null && BridgeAlive(request))
-            {
-                Status(request, "manual", error.Message);
-                MessageBox.Show("请先处理启动器中的提示或更新，再点击“开始游戏”。Steam 会继续计时。", "请手动启动游戏", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            return 1;
-        }
+        WatchBridge(request);
+        return 0;
     }
 
     private static void WatchBridge(Request request)
@@ -449,10 +364,7 @@ internal static partial class BridgeRuntime
         var gameSeen = new Stopwatch();
         int checkedPid = 0;
         string priorityCheck = "unverified";
-        bool retired = false;
-        var elapsed = Stopwatch.StartNew();
-        var quiet = request.Quiet;
-        quiet.Hide(owned, Launcher, Game);
+        bool savedPerformance = false;
         while (BridgeAlive(request))
         {
             if (DateTime.UtcNow >= nextScan)
@@ -463,49 +375,27 @@ internal static partial class BridgeRuntime
                 int gamePid = pid != 0 ? pid : GamePid();
                 if (gamePid == 0) gameSeen.Reset();
                 else if (!gameSeen.IsRunning) gameSeen.Start();
-                // Correct inherited priority as soon as the game is identified,
-                // not after loading. Never keep enforcing it during gameplay.
                 long gameTicks;
                 if (gamePid != 0 && gamePid != checkedPid && owned.TryGetValue(gamePid, out gameTicks))
                 {
                     priorityCheck = NormalizeOwned(gamePid, gameTicks, Game);
                     if (priorityCheck != "unverified") checkedPid = gamePid;
                 }
-                if (EndStartupChecks(pid, stable.ElapsedMilliseconds, gameSeen.ElapsedMilliseconds))
+                // Keep the launcher open for the whole session so its start flow
+                // remains intact. Retire only duplicate Steam overlay UIs once the
+                // real game process has its own overlay attached.
+                if (pid != 0) RemoveLauncherOverlay(owned);
+                if (!savedPerformance && EndStartupChecks(pid, stable.ElapsedMilliseconds, gameSeen.ElapsedMilliseconds))
                 {
                     bool stableWindow = pid != 0 && stable.ElapsedMilliseconds >= 5000 && ReadyGameWindow(owned) == pid;
-                    if (stableWindow)
-                    {
-                        RemoveLauncherOverlay(owned);
-                        CloseOwnedLaunchers(owned, true);
-                    }
-                    // If the game has no identifiable window, leave the launcher alone.
                     SavePerformance(Path.Combine(Root, "performance.json"), gamePid, stableWindow, LauncherProcesses().Count,
                         checkedPid == gamePid ? priorityCheck : "unverified");
-                    retired = true;
+                    savedPerformance = true;
                 }
-                nextScan = DateTime.UtcNow.AddMilliseconds(quiet != null && elapsed.ElapsedMilliseconds < 3000 ? 250 : 1000);
+                nextScan = DateTime.UtcNow.AddMilliseconds(1000);
             }
-            if (quiet != null)
-            {
-                if (retired || quiet.NeedsWindow(elapsed.ElapsedMilliseconds, windowPid != 0))
-                {
-                    quiet.Restore(owned, Launcher, Game);
-                    quiet = null; // Never hide the window again after handing it to the player.
-                }
-                else quiet.Hide(owned, Launcher, Game);
-            }
-            if (retired)
-            {
-                // Steam Stop ends the frontend. No process tree, window or overlay
-                // enumeration while playing; take one last snapshot during cleanup.
-                if (WaitForProcess(request.Pid, request.StartTicks, Timeout.Infinite) != ExitWait.Exited)
-                    while (BridgeAlive(request)) Thread.Sleep(1000);
-                break;
-            }
-            Thread.Sleep(quiet == null ? 500 : (elapsed.ElapsedMilliseconds < 3000 ? 40 : 150));
+            Thread.Sleep(500);
         }
-        if (quiet != null) quiet.Restore(owned, Launcher, Game);
         Log("watch", "桥接已结束，清理本轮残留进程。");
         TrackSession(owned);
         CloseOwnedLaunchers(owned);
